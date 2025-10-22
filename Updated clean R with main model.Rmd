@@ -1,0 +1,1448 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+```{r, echo=FALSE}
+pacman::p_load(tidyverse,rio,here,meta,pimeta,metafor,effectsize,dmetar,janitor)
+```
+
+```{r, echo=FALSE}
+
+##Import from C:\Users\IA000028\OneDrive - Vrije Universiteit Brussel\Desktop\Celine\22-06-25 #(Code-MA_FINAL_for_analysis)
+dat <- rio::import_list(file.choose()) 
+
+#get data out of the lists
+dat_1 <- dat[["Sheet1"]] %>% 
+  mutate(id = "Sheet1")
+```
+
+```{r,echo=FALSE}
+#r to z transformation
+Sleep_Psy <- escalc(
+  measure = "ZCOR",
+  ri      = as.numeric(dat_1$Correlation),
+  ni      = Sample_Size,
+  data    = dat_1,
+  slab    = Study_ID
+)
+```
+
+
+
+```{r, echo=FALSE}
+##Aggregate studies with multiple same effect size of same construct
+## ── 1. flag studies to be aggregated ──────────────────────────────
+idx_mah  <- Sleep_Psy$Study_ID == "Mahgoub et al. 2020"
+idx_wang <- Sleep_Psy$Study_ID == "Wang et al. 2023"
+
+## ── 2. aggregate within each study (random-effects covariance) ───
+mah  <- aggregate.escalc(Sleep_Psy[idx_mah, ],
+                         cluster  = Study_ID,
+                         struct   = "CS",
+                         rho      = 0.5,
+                         weighted = TRUE)
+
+wang <- aggregate.escalc(Sleep_Psy[idx_wang, ],
+                         cluster  = Study_ID,
+                         struct   = "CS",
+                         rho      = 0.5,
+                         weighted = TRUE)
+
+## ── 3. stack everything back together ─────────────────────────────
+Sleep_Psy_final <- rbind(
+  Sleep_Psy[!(idx_mah | idx_wang), ],  # all other studies untouched
+  mah,
+  wang
+)
+```
+
+```{r,echo=FALSE}
+#Var-cov calculation
+Sleep_Psy_final$Associations <- factor(Sleep_Psy_final$Associations)
+#Calculate var-covar matrix for each type of association
+V <- vcalc(vi, cluster = Study_ID, obs = Associations, data = Sleep_Psy_final , rho = 0.6)
+```
+
+```{r,echo=FALSE}
+#Building model
+mod_1<- rma.mv(yi, V = V,
+       random = ~ Associations | Study_ID,
+       struct = "CS",
+       data = Sleep_Psy_final)
+
+AIC(mod_1)
+BIC(mod_1)
+predict(mod_1, transf = transf.ztor)
+```
+
+```{r,echo=FALSE}
+pdf("forest_plot_Main.pdf", width = 11, height = 15)
+
+# 2. Set global text size using 'cex' in par()
+# Your previous code had cex = 0.9. Let's try increasing it a bit, e.g., to 1.1 or 1.2.
+# Also, set margins for the plot (c(bottom, left, top, right))
+par(mar = c(4, 4, 4, 2) + 0.1, cex = 1.1) # Increased cex from 0.9 to 1.1
+
+# 3. Generate the forest plot
+forest(mod_1,
+       atransf     = transf.ztor, # Back-transform Fisher's Z to r
+       addpred     = TRUE,        # Adds the overall pooled effect
+       showweights = TRUE,        # Keep showweights = TRUE as requested
+       mlab        = "Overall Random-Effects Model", # A slightly clearer label
+      # ilab        =  as.character(Associations),
+       ilab.xpos   = c(-1.9),
+       predstyle   = "bar" ,      # Style for the overall pooled effect (diamond)
+       header = FALSE,
+       col = "darkcyan" ,
+       colout = "black",
+       colshade = "darkblue",
+       slab = Sleep_Psy_final$Study_ID
+       
+)
+
+text(c(-2.5, -0.01, 1.93, 2.35 ,2.75), mod_1$k+1.7, c("Author", "Correlation", "Weight", "COR" , "95%-CI"),cex=1.2, font=2)
+# 4. Close the PDF device
+dev.off()
+```
+
+```{r, warning=FALSE, echo=FALSE}
+##Aggregated FOrest plot
+agg <- aggregate(Sleep_Psy_final, cluster=Study_ID, V=vcov(mod_1, type="obs"), addk=TRUE)
+colnames(agg)
+agg <- agg[c(2,39,40,41)]
+agg
+## Run the analayis
+res <- rma(yi, vi, method="EE", data=agg, digits=3)
+res
+res_forced <- rma(yi, vi, data=agg, tau2=mod_1$sigma2[1], method="FE")
+
+##Now create the plot
+pdf("forest_plot_Main_aggregate.pdf", width = 15, height = 10)
+
+# 2. Set global text size using 'cex' in par()
+# Your previous code had cex = 0.9. Let's try increasing it a bit, e.g., to 1.1 or 1.2.
+# Also, set margins for the plot (c(bottom, left, top, right))
+par(mar = c(4, 4, 7, 2) + 0.1, cex = 1.1) # Increased cex from 0.9 to 1.1
+
+# 3. Generate the forest plot
+forest(res,
+       transf     = transf.ztor, # Back-transform Fisher's Z to r
+       addpred     = TRUE,        # Adds the overall pooled effect
+       showweights = TRUE,        # Keep showweights = TRUE as requested
+       mlab        = "Overall Random-Effects Model", # A slightly clearer label
+      ilab        =  ki,
+       ilab.xpos   = -1.2,
+       predstyle   = "bar" ,      # Style for the overall pooled effect (diamond)
+       header = FALSE,
+       col = "darkcyan" ,
+       colout = "black",
+       colshade = "darkblue",
+       slab = agg$Study_ID
+       
+)
+
+text(c(-2.3,-1.2 ,-0.01, 1.58, 1.84 ,2.08), res$k+1.7, c("Author","Estimates" ,"Correlation", "Weight", "COR" , "95%-CI"),cex=1.2, font=2)
+# 4. Close the PDF device
+dev.off()
+
+```
+
+
+## Sub-group Analysis
+
+## Types of Association
+
+```{r, echo=FALSE}
+##Using Association as moderator becasue of significant heterogenetiy
+mod_2<- rma.mv(yi, V = V,
+       random = ~ Associations | Study_ID,
+       struct = "CS",
+       mods = ~ Associations - 1, # if we want to see objective and subjective sleep use  mods = ~ Associations + Outcome_Construct1 - 1
+       data = Sleep_Psy_final)
+summary(mod_2)
+```
+
+```{r, echo=FALSE}
+# 1. Build newmods
+lvls   <- levels(Sleep_Psy_final$Associations)
+newmods<- diag(length(lvls))
+colnames(newmods) <- lvls
+
+# 2. Get predictions (back‐transformed)
+preds_raw <- predict(mod_2, 
+                     newmods = newmods, 
+                     transf  = transf.ztor)
+
+# 3. Assemble data frame
+preds <- as.data.frame(preds_raw)
+preds$Association <- lvls
+
+# 4. Add k and study counts
+preds$k <- as.vector(table(Sleep_Psy_final$Associations)[lvls])
+study_counts <- aggregate(Study_ID ~ Associations,
+                          data = Sleep_Psy_final,
+                          FUN  = function(x) length(unique(x)))
+names(study_counts)[2] <- "num_studies"
+preds <- merge(preds, study_counts,
+               by.x = "Association", by.y = "Associations")
+# 5. Restore factor order
+preds <- preds[match(lvls, preds$Association), ]
+
+# 6. Reorder columns
+preds <- preds[, c("Association","pred","ci.lb","ci.ub",
+                   "pi.lb","pi.ub","k","num_studies")]
+
+preds
+
+```
+
+```{r, echo=FALSE}
+library(gt)
+library(webshot2)
+library(magick)
+
+# 1. Create a gt table
+gt_tbl <- gt(preds) %>%
+  tab_header(
+    title = "Moderator-Level Predictions",
+    subtitle = "Back-transformed Pearson’s r with 95% CI & PI"
+  ) %>%
+  cols_label(
+    Association = "Association",
+    pred        = "Estimate (r)",
+    ci.lb       = "CI Lower",
+    ci.ub       = "CI Upper",
+    pi.lb       = "PI Lower",
+    pi.ub       = "PI Upper",
+    k           = "k (Effect Sizes)",
+    num_studies = "Studies"
+  ) %>%
+  fmt_number(
+    columns = vars(pred, ci.lb, ci.ub, pi.lb, pi.ub),
+    decimals = 3
+  ) %>%
+  cols_align(
+    align = "center",
+    columns = everything()
+  )
+
+# 2. Display in R
+print(gt_tbl)
+
+# 3. Save as an HTML file
+gtsave(gt_tbl, filename = "Association moderaotor_table.pdf")
+```
+
+
+## Exp_Construct1 and Outcome_Construct1 (Pian or sleep psyco with objective or subject sleep)
+
+
+```{r, echo=FALSE}
+Sleep_Psy_final$Construct_Pair <- paste(Sleep_Psy_final$Exp_Construct1, Sleep_Psy_final$Outcome_Construct1, sep = " & ")
+```
+
+```{r, echo=FALSE}
+##Using Association as moderator becasue of significant heterogenetiy
+mod_2.2<- rma.mv(yi, V = V,
+       random = ~ Associations | Study_ID,
+       struct = "CS",
+       mods = ~ Construct_Pair - 1, # if we want to see objective and subjective sleep use  mods = ~ Associations + Outcome_Construct1 - 1
+       data = Sleep_Psy_final)
+summary(mod_2.2)
+```
+
+```{r, echo=FALSE}
+# 1. Build newmods for mod_7
+lvls7    <- levels(as.factor(Sleep_Psy_final$Construct_Pair))
+newmods7 <- diag(length(lvls7))
+colnames(newmods7) <- lvls7
+
+# 2. Get predictions (back‐transformed) from mod_7
+preds7_raw <- predict(mod_2.2,
+                      newmods = newmods7,
+                      transf  = transf.ztor)
+
+# 3. Assemble into a data frame
+preds7 <- as.data.frame(preds7_raw)
+preds7$Construct_Pair <- lvls7
+
+# 4. Add k7 (# of effect sizes) and num_studies7 per level
+preds7$k7 <- as.vector(table(Sleep_Psy_final$Construct_Pair)[lvls7])
+study_counts7 <- aggregate(
+  Study_ID ~ Construct_Pair,
+  data = Sleep_Psy_final,
+  FUN  = function(x) length(unique(x))
+)
+names(study_counts7)[2] <- "num_studies7"
+preds7 <- merge(
+  preds7,
+  study_counts7,
+  by = "Construct_Pair",
+  all.x = TRUE
+)
+
+# 5. Restore original factor order
+preds7 <- preds7[match(lvls7, preds7$Construct_Pair), ]
+
+# 6. Select and reorder columns
+preds7 <- preds7[, c(
+  "Construct_Pair",
+   "pred", "ci.lb", "ci.ub",
+   "pi.lb", "pi.ub",
+   "k7", "num_studies7"
+)]
+
+# 7. View the result
+preds7
+
+```
+
+
+
+```{r, echo=FALSE}
+library(gt)
+library(webshot2)
+library(magick)
+
+# 1. Build gt for preds7
+gt_tbl7 <- gt(preds7) %>%
+  tab_header(
+    title    = "Construct‐Pair Predictions",
+    subtitle = "Back‐transformed Pearson’s r with 95% CI & PI"
+  ) %>%
+  cols_label(
+    Construct_Pair  = "Construct Pair",
+    pred            = "Estimate (r)",
+    ci.lb           = "CI Lower",
+    ci.ub           = "CI Upper",
+    pi.lb           = "PI Lower",
+    pi.ub           = "PI Upper",
+    k7              = "k (Effect Sizes)",
+    num_studies7    = "Studies"
+  ) %>%
+  fmt_number(
+    columns  = vars(pred, ci.lb, ci.ub, pi.lb, pi.ub),
+    decimals = 3
+  ) %>%
+  cols_align(
+    align    = "center",
+    columns  = everything()
+  )
+
+# 2. Preview in R
+print(gt_tbl7)
+
+# 3. Export to PDF
+gtsave(
+  gt_tbl7,
+  filename = "Moderator Construct Pair1.pdf"
+)
+
+```
+
+
+## Exp_Construct1 and Outcome_Construct2 (Pian or sleep psyco with Sleep continuity/sleep quality etc)
+
+```{r, echo=FALSE}
+Sleep_Psy_final$Construct_Pair2 <- paste(Sleep_Psy_final$Exp_Construct1, Sleep_Psy_final$Outcome_Construct2, sep = " & ")
+
+```
+
+```{r, echo=FALSE}
+##Using Association as moderator becasue of significant heterogenetiy
+mod_2.3<- rma.mv(yi, V = V,
+       random = ~ Associations | Study_ID,
+       struct = "CS",
+       mods = ~ Construct_Pair2 - 1, # if we want to see objective and subjective sleep use  mods = ~ Associations + Outcome_Construct1 - 1
+       data = Sleep_Psy_final)
+summary(mod_2.3)
+```
+
+```{r, echo=FALSE}
+# Ensure it’s a factor
+Sleep_Psy_final$Construct_Pair2 <- 
+  factor(Sleep_Psy_final$Construct_Pair2)
+# 1. Build newmods for mod_2.3
+lvls8    <- levels(Sleep_Psy_final$Construct_Pair2)
+newmods8 <- diag(length(lvls8))
+colnames(newmods8) <- lvls8
+
+# 2. Get predictions (back-transformed) from mod_2.3
+preds8_raw <- predict(mod_2.3,
+                      newmods = newmods8,
+                      transf  = transf.ztor)
+
+# 3. Assemble into a data frame
+preds8 <- as.data.frame(preds8_raw)
+preds8$Construct_Pair2 <- lvls8
+
+# 4. Add k8 (# of effect sizes) and num_studies8 per level
+preds8$k8 <- as.vector(table(Sleep_Psy_final$Construct_Pair2)[lvls8])
+study_counts8 <- aggregate(
+  Study_ID ~ Construct_Pair2,
+  data = Sleep_Psy_final,
+  FUN  = function(x) length(unique(x))
+)
+names(study_counts8)[2] <- "num_studies8"
+preds8 <- merge(
+  preds8,
+  study_counts8,
+  by = "Construct_Pair2",
+  all.x = TRUE
+)
+
+# 5. Restore original factor order
+preds8 <- preds8[match(lvls8, preds8$Construct_Pair2), ]
+
+# 6. Select and reorder columns
+preds8 <- preds8[, c(
+  "Construct_Pair2",
+  "pred", "ci.lb", "ci.ub",
+  "pi.lb", "pi.ub",
+  "k8", "num_studies8"
+)]
+
+# 7. View the result
+preds8
+```
+
+```{r, echo=FALSE}
+library(gt)
+library(webshot2)
+library(magick)
+
+# 1. Build gt for preds8
+gt_tbl8 <- gt(preds8) %>%
+  tab_header(
+    title    = "Construct‐Pair2 Predictions",
+    subtitle = "Back‐transformed Pearson’s r with 95% CI & PI"
+  ) %>%
+  cols_label(
+    Construct_Pair2 = "Construct Pair",
+    pred            = "Estimate (r)",
+    ci.lb           = "CI Lower",
+    ci.ub           = "CI Upper",
+    pi.lb           = "PI Lower",
+    pi.ub           = "PI Upper",
+    k8              = "k (Effect Sizes)",
+    num_studies8    = "Studies"
+  ) %>%
+  fmt_number(
+    columns  = vars(pred, ci.lb, ci.ub, pi.lb, pi.ub),
+    decimals = 3
+  ) %>%
+  cols_align(
+    align    = "center",
+    columns  = everything()
+  )
+
+# 2. Preview in R
+print(gt_tbl8)
+
+# 3. Export to PDF
+gtsave(
+  gt_tbl8,
+  filename = "Moderator_Construct_Pair2.pdf"
+)
+```
+
+
+
+## Exp_Construct2 and Outcome_Construct1 (Threat/behavaioral etc with objective or subject sleep)
+
+```{r, echo=FALSE}
+Sleep_Psy_final$Construct_Pair3 <- paste(Sleep_Psy_final$Exp_Construct2, Sleep_Psy_final$Outcome_Construct1, sep = " & ")
+
+```
+
+```{r,echo=FALSE}
+##Using Association as moderator becasue of significant heterogenetiy
+mod_2.4<- rma.mv(yi, V = V,
+       random = ~ Associations | Study_ID,
+       struct = "CS",
+       mods = ~ Construct_Pair3 - 1, # if we want to see objective and subjective sleep use  mods = ~ Associations + Outcome_Construct1 - 1
+       data = Sleep_Psy_final)
+summary(mod_2.4)
+```
+
+```{r,echo=FALSE}
+# Ensure Construct_Pair3 is a factor
+Sleep_Psy_final$Construct_Pair3 <- 
+  factor(Sleep_Psy_final$Construct_Pair3)
+
+# 1. Build newmods for mod_2.4
+lvls9    <- levels(Sleep_Psy_final$Construct_Pair3)
+newmods9 <- diag(length(lvls9))
+colnames(newmods9) <- lvls9
+
+# 2. Get predictions (back‐transformed) from mod_2.4
+preds9_raw <- predict(mod_2.4,
+                      newmods = newmods9,
+                      transf  = transf.ztor)
+
+# 3. Assemble into a data frame
+preds9 <- as.data.frame(preds9_raw)
+preds9$Construct_Pair3 <- lvls9
+
+# 4. Add k9 (# of effect sizes) and num_studies9 per level
+preds9$k9 <- as.vector(table(Sleep_Psy_final$Construct_Pair3)[lvls9])
+study_counts9 <- aggregate(
+  Study_ID ~ Construct_Pair3,
+  data = Sleep_Psy_final,
+  FUN  = function(x) length(unique(x))
+)
+names(study_counts9)[2] <- "num_studies9"
+preds9 <- merge(
+  preds9,
+  study_counts9,
+  by = "Construct_Pair3",
+  all.x = TRUE
+)
+
+# 5. Restore original factor order
+preds9 <- preds9[match(lvls9, preds9$Construct_Pair3), ]
+
+# 6. Select and reorder columns
+preds9 <- preds9[, c(
+  "Construct_Pair3",
+  "pred", "ci.lb", "ci.ub",
+  "pi.lb", "pi.ub",
+  "k9", "num_studies9"
+)]
+
+# 7. View the result
+preds9
+```
+
+```{r,echo=FALSE}
+library(gt)
+library(webshot2)
+library(magick)
+# 1. Build gt for preds9
+gt_tbl9 <- gt(preds9) %>%
+  tab_header(
+    title    = "Construct-Pair3 Predictions",
+    subtitle = "Back-transformed Pearson’s r with 95% CI & PI"
+  ) %>%
+  cols_label(
+    Construct_Pair3 = "Construct Pair",
+    pred            = "Estimate (r)",
+    ci.lb           = "CI Lower",
+    ci.ub           = "CI Upper",
+    pi.lb           = "PI Lower",
+    pi.ub           = "PI Upper",
+    k9              = "k (Effect Sizes)",
+    num_studies9    = "Studies"
+  ) %>%
+  fmt_number(
+    columns  = vars(pred, ci.lb, ci.ub, pi.lb, pi.ub),
+    decimals = 3
+  ) %>%
+  cols_align(
+    align    = "center",
+    columns  = everything()
+  )
+
+# 2. Preview in R
+print(gt_tbl9)
+
+# 3. Export to PDF
+gtsave(
+  gt_tbl9,
+  filename = "Moderator_Construct_Pair3.pdf"
+)
+```
+
+## Exp_Construct2 and Outcome_Construct2 (Threat/behavaioral etc with Sleep continuity/sleep quality etc)
+
+
+```{r, echo=FALSE}
+Sleep_Psy_final$Construct_Pair4 <- paste(Sleep_Psy_final$Exp_Construct2, Sleep_Psy_final$Outcome_Construct2, sep = " & ")
+
+```
+
+```{r,echo=FALSE}
+##Using Association as moderator becasue of significant heterogenetiy
+mod_2.5<- rma.mv(yi, V = V,
+       random = ~ Associations | Study_ID,
+       struct = "CS",
+       mods = ~ Construct_Pair4 - 1, # if we want to see objective and subjective sleep use  mods = ~ Associations + Outcome_Construct1 - 1
+       data = Sleep_Psy_final)
+summary(mod_2.5)
+```
+
+
+```{r}
+# Ensure Construct_Pair4 is a factor
+Sleep_Psy_final$Construct_Pair4 <- factor(Sleep_Psy_final$Construct_Pair4)
+
+# 1. Build newmods for mod_2.5
+lvls10    <- levels(Sleep_Psy_final$Construct_Pair4)
+newmods10 <- diag(length(lvls10))
+colnames(newmods10) <- lvls10
+
+# 2. Get predictions (back‐transformed) from mod_2.5
+preds10_raw <- predict(mod_2.5,
+                       newmods = newmods10,
+                       transf  = transf.ztor)
+
+# 3. Assemble into a data frame
+preds10 <- as.data.frame(preds10_raw)
+preds10$Construct_Pair4 <- lvls10
+
+# 4. Add k10 (# of effect sizes) and num_studies10 per level
+preds10$k10 <- as.vector(table(Sleep_Psy_final$Construct_Pair4)[lvls10])
+study_counts10 <- aggregate(
+  Study_ID ~ Construct_Pair4,
+  data = Sleep_Psy_final,
+  FUN  = function(x) length(unique(x))
+)
+names(study_counts10)[2] <- "num_studies10"
+preds10 <- merge(
+  preds10,
+  study_counts10,
+  by = "Construct_Pair4",
+  all.x = TRUE
+)
+
+# 5. Restore original factor order
+preds10 <- preds10[match(lvls10, preds10$Construct_Pair4), ]
+
+# 6. Select and reorder columns
+preds10 <- preds10[, c(
+  "Construct_Pair4",
+  "pred", "ci.lb", "ci.ub",
+  "pi.lb", "pi.ub",
+  "k10", "num_studies10"
+)]
+
+# 7. View the result
+preds10
+```
+
+```{r}
+# 1. Build gt for preds10
+gt_tbl10 <- gt(preds10) %>%
+  tab_header(
+    title    = "Construct-Pair4 Predictions",
+    subtitle = "Back-transformed Pearson’s r with 95% CI & PI"
+  ) %>%
+  cols_label(
+    Construct_Pair4 = "Construct Pair",
+    pred            = "Estimate (r)",
+    ci.lb           = "CI Lower",
+    ci.ub           = "CI Upper",
+    pi.lb           = "PI Lower",
+    pi.ub           = "PI Upper",
+    k10             = "k (Effect Sizes)",
+    num_studies10   = "Studies"
+  ) %>%
+  fmt_number(
+    columns  = vars(pred, ci.lb, ci.ub, pi.lb, pi.ub),
+    decimals = 3
+  ) %>%
+  cols_align(
+    align    = "center",
+    columns  = everything()
+  )
+
+# 2. Preview in R
+print(gt_tbl10)
+
+# 3. Export to PDF
+gtsave(
+  gt_tbl10,
+  filename = "Moderator_Construct_Pair4.pdf"
+)
+
+```
+
+
+## Exp_Construct3 and Outcome_Construct1 (PCS/Pain attention etc with objective or subject sleep)
+
+```{r, echo=FALSE}
+Sleep_Psy_final$Construct_Pair5 <- paste(Sleep_Psy_final$Exp_Construct3, Sleep_Psy_final$Outcome_Construct1, sep = " & ")
+
+```
+
+```{r,echo=FALSE}
+##Using Association as moderator becasue of significant heterogenetiy
+mod_2.6<- rma.mv(yi, V = V,
+       random = ~ Associations | Study_ID,
+       struct = "CS",
+       mods = ~ Construct_Pair5 - 1, # if we want to see objective and subjective sleep use  mods = ~ Associations + Outcome_Construct1 - 1
+       data = Sleep_Psy_final)
+summary(mod_2.6)
+```
+
+
+```{r}
+# Ensure Construct_Pair5 is a factor
+Sleep_Psy_final$Construct_Pair5 <- factor(Sleep_Psy_final$Construct_Pair5)
+
+# 1. Build newmods for mod_2.6
+lvls11    <- levels(Sleep_Psy_final$Construct_Pair5)
+newmods11 <- diag(length(lvls11))
+colnames(newmods11) <- lvls11
+
+# 2. Get predictions (back‐transformed) from mod_2.6
+preds11_raw <- predict(mod_2.6,
+                       newmods = newmods11,
+                       transf  = transf.ztor)
+
+# 3. Assemble into a data frame
+preds11 <- as.data.frame(preds11_raw)
+preds11$Construct_Pair5 <- lvls11
+
+# 4. Add k11 (# of effect sizes) and num_studies11 per level
+preds11$k11 <- as.vector(table(Sleep_Psy_final$Construct_Pair5)[lvls11])
+study_counts11 <- aggregate(
+  Study_ID ~ Construct_Pair5,
+  data = Sleep_Psy_final,
+  FUN  = function(x) length(unique(x))
+)
+names(study_counts11)[2] <- "num_studies11"
+preds11 <- merge(
+  preds11,
+  study_counts11,
+  by = "Construct_Pair5",
+  all.x = TRUE
+)
+
+# 5. Restore original factor order
+preds11 <- preds11[match(lvls11, preds11$Construct_Pair5), ]
+
+# 6. Select and reorder columns
+preds11 <- preds11[, c(
+  "Construct_Pair5",
+  "pred", "ci.lb", "ci.ub",
+  "pi.lb", "pi.ub",
+  "k11", "num_studies11"
+)]
+
+# 7. View the result
+preds11
+
+```
+
+```{r}
+library(gt)
+library(webshot2)
+library(magick)
+# 1. Build gt for preds11
+gt_tbl11 <- gt(preds11) %>%
+  tab_header(
+    title    = "Construct-Pair5 Predictions",
+    subtitle = "Back-transformed Pearson’s r with 95% CI & PI"
+  ) %>%
+  cols_label(
+    Construct_Pair5 = "Construct Pair",
+    pred            = "Estimate (r)",
+    ci.lb           = "CI Lower",
+    ci.ub           = "CI Upper",
+    pi.lb           = "PI Lower",
+    pi.ub           = "PI Upper",
+    k11             = "k (Effect Sizes)",
+    num_studies11   = "Studies"
+  ) %>%
+  fmt_number(
+    columns  = vars(pred, ci.lb, ci.ub, pi.lb, pi.ub),
+    decimals = 3
+  ) %>%
+  cols_align(
+    align    = "center",
+    columns  = everything()
+  )
+
+# 2. Preview in R
+print(gt_tbl11)
+
+# 3. Export to PDF
+gtsave(
+  gt_tbl11,
+  filename = "Moderator_Construct_Pair5.pdf"
+)
+
+```
+
+
+## Exp_Construct3 and Outcome_Construct2 (PCS/Pain attention etc with Sleep continuity/sleep quality etc)
+
+
+```{r, echo=FALSE}
+Sleep_Psy_final$Construct_Pair6 <- paste(Sleep_Psy_final$Exp_Construct3, Sleep_Psy_final$Outcome_Construct2, sep = " & ")
+
+```
+
+```{r,echo=FALSE}
+##Using Association as moderator becasue of significant heterogenetiy
+mod_2.7<- rma.mv(yi, V = V,
+       random = ~ Associations | Study_ID,
+       struct = "CS",
+       mods = ~ Construct_Pair6 - 1, # if we want to see objective and subjective sleep use  mods = ~ Associations + Outcome_Construct1 - 1
+       data = Sleep_Psy_final)
+summary(mod_2.7)
+```
+
+```{r}
+# Ensure Construct_Pair6 is a factor
+Sleep_Psy_final$Construct_Pair6 <- factor(Sleep_Psy_final$Construct_Pair6)
+
+# 1. Build newmods for mod_2.7
+lvls12    <- levels(Sleep_Psy_final$Construct_Pair6)
+newmods12 <- diag(length(lvls12))
+colnames(newmods12) <- lvls12
+
+# 2. Get predictions (back‐transformed) from mod_2.7
+preds12_raw <- predict(mod_2.7,
+                       newmods = newmods12,
+                       transf  = transf.ztor)
+
+# 3. Assemble into a data frame
+preds12 <- as.data.frame(preds12_raw)
+preds12$Construct_Pair6 <- lvls12
+
+# 4. Add k12 (# of effect sizes) and num_studies12 per level
+preds12$k12 <- as.vector(table(Sleep_Psy_final$Construct_Pair6)[lvls12])
+study_counts12 <- aggregate(
+  Study_ID ~ Construct_Pair6,
+  data = Sleep_Psy_final,
+  FUN  = function(x) length(unique(x))
+)
+names(study_counts12)[2] <- "num_studies12"
+preds12 <- merge(
+  preds12,
+  study_counts12,
+  by = "Construct_Pair6",
+  all.x = TRUE
+)
+
+# 5. Restore original factor order
+preds12 <- preds12[match(lvls12, preds12$Construct_Pair6), ]
+
+# 6. Select and reorder columns
+preds12 <- preds12[, c(
+  "Construct_Pair6",
+  "pred", "ci.lb", "ci.ub",
+  "pi.lb", "pi.ub",
+  "k12", "num_studies12"
+)]
+
+# 7. View the result
+preds12
+
+```
+
+
+```{r}
+library(gt)
+library(webshot2)
+library(magick)
+# 1. Build gt for preds12
+gt_tbl12 <- gt(preds12) %>%
+  tab_header(
+    title    = "Construct-Pair6 Predictions",
+    subtitle = "Back-transformed Pearson’s r with 95% CI & PI"
+  ) %>%
+  cols_label(
+    Construct_Pair6 = "Construct Pair",
+    pred            = "Estimate (r)",
+    ci.lb           = "CI Lower",
+    ci.ub           = "CI Upper",
+    pi.lb           = "PI Lower",
+    pi.ub           = "PI Upper",
+    k12             = "k (Effect Sizes)",
+    num_studies12   = "Studies"
+  ) %>%
+  fmt_number(
+    columns  = vars(pred, ci.lb, ci.ub, pi.lb, pi.ub),
+    decimals = 3
+  ) %>%
+  cols_align(
+    align    = "center",
+    columns  = everything()
+  )
+
+# 2. Preview in R
+print(gt_tbl12)
+
+# 3. Export to PDF
+gtsave(
+  gt_tbl12,
+  filename = "Moderator_Construct_Pair6.pdf"
+)
+
+```
+
+
+## Moderators
+
+#Type of Pain
+
+Pain–sleep associations varied across chronic musculoskeletal pain types. Rheumatoid arthritis showed the strongest and most consistent correlation with sleep outcomes (r = 0.60; 95% CI, 0.34–0.78; PI, 0.08–0.86; k = 5; n = 2), indicating a reliably moderate‐to‐large effect. Chronic low back pain also yielded a moderate correlation (r = 0.35; 95% CI, 0.14–0.53; PI, –0.20–0.73; k = 11; n = 5), but the wide prediction interval crossing zero suggests substantial heterogeneity across studies. Temporomandibular disorder demonstrated a similar pattern (r = 0.30; 95% CI, 0.03–0.52; PI, –0.27–0.71; k = 9; n = 3).
+
+```{r,echo=FALSE}
+##Using type of pain as moderator
+
+mod_2p<- rma.mv(yi, V = V,
+       random = ~ Associations | Study_ID,
+       struct = "CS",
+       mods = ~ CMP_Type - 1, # if we want to see objective and subjective sleep use  mods = ~ Associations + Outcome_Construct1 - 1
+       data = Sleep_Psy_final)
+summary(mod_2p)
+```
+
+```{r}
+# Ensure CMP_Type is a factor
+Sleep_Psy_final$CMP_Type <- factor(Sleep_Psy_final$CMP_Type)
+
+# 1. Build newmods for mod_2p
+lvls13    <- levels(Sleep_Psy_final$CMP_Type)
+newmods13 <- diag(length(lvls13))
+colnames(newmods13) <- lvls13
+
+# 2. Get predictions (back‐transformed) from mod_2p
+preds13_raw <- predict(mod_2p,
+                       newmods = newmods13,
+                       transf  = transf.ztor)
+
+# 3. Assemble into a data frame
+preds13 <- as.data.frame(preds13_raw)
+preds13$CMP_Type <- lvls13
+
+# 4. Add k13 (# of effect sizes) and num_studies13 per level
+preds13$k13 <- as.vector(table(Sleep_Psy_final$CMP_Type)[lvls13])
+study_counts13 <- aggregate(
+  Study_ID ~ CMP_Type,
+  data = Sleep_Psy_final,
+  FUN  = function(x) length(unique(x))
+)
+names(study_counts13)[2] <- "num_studies13"
+preds13 <- merge(
+  preds13,
+  study_counts13,
+  by = "CMP_Type",
+  all.x = TRUE
+)
+
+# 5. Restore original factor order
+preds13 <- preds13[match(lvls13, preds13$CMP_Type), ]
+
+# 6. Select and reorder columns
+preds13 <- preds13[, c(
+  "CMP_Type",
+  "pred", "ci.lb", "ci.ub",
+  "pi.lb", "pi.ub",
+  "k13", "num_studies13"
+)]
+
+# 7. View the result
+preds13
+
+
+```
+
+```{r}
+library(gt)
+library(webshot2)
+library(magick)
+# 1. Build gt for preds13
+gt_tbl13 <- gt(preds13) %>%
+  tab_header(
+    title    = "CMP Type Predictions",
+    subtitle = "Back-transformed Pearson’s r with 95% CI & PI"
+  ) %>%
+  cols_label(
+    CMP_Type       = "Pain Type",
+    pred           = "Estimate (r)",
+    ci.lb          = "CI Lower",
+    ci.ub          = "CI Upper",
+    pi.lb          = "PI Lower",
+    pi.ub          = "PI Upper",
+    k13            = "k (Effect Sizes)",
+    num_studies13  = "Studies"
+  ) %>%
+  fmt_number(
+    columns  = vars(pred, ci.lb, ci.ub, pi.lb, pi.ub),
+    decimals = 3
+  ) %>%
+  cols_align(
+    align    = "center",
+    columns  = everything()
+  )
+
+# 2. Preview in R
+print(gt_tbl13)
+
+# 3. Export to PDF
+gtsave(
+  gt_tbl13,
+  filename = "Moderator_CMP_Type.pdf"
+)
+
+```
+
+## Age
+
+
+Note: I took each study’s reported mean age, subtracted the overall average age, and used that mean‐centered variable as our moderator. By doing this, the model’s intercept now represents the average effect size at the “typical” (mean) study age—making it interpretable—while the slope tells us directly how much the effect changes for each one‐year deviation from that average.
+
+Mean‐centered age did not predict the magnitude of pain–sleep associations. The intercept—corresponding to the pooled Fisher’s z at the average sample age—was z = 0.346 (SE = 0.057; z = 6.09; p < .001; 95% CI, 0.235–0.457), which back‐transforms to r = 0.33 (95% CI, 0.23–0.43). The slope for age was essentially zero (β = –0.0001; SE = 0.0056; z = –0.01; p = .99; 95% CI, –0.011 to 0.011), indicating no linear moderation by mean sample age.
+
+```{r,echo=FALSE}
+##Using type of pain as moderator
+Sleep_Psy_final$AgeMean = as.numeric(Sleep_Psy_final$AgeMean )
+
+mod_2A<- rma.mv(yi, V = V,
+       random = ~ Associations | Study_ID,
+       struct = "CS",
+       mods = ~ I(AgeMean - mean(AgeMean)), 
+       data = Sleep_Psy_final)
+summary(mod_2A)
+```
+
+
+```{r}
+# Calculate mean and SD for AgeMean
+age_mean <- mean(Sleep_Psy_final$AgeMean, na.rm = TRUE)
+age_sd   <- sd(Sleep_Psy_final$AgeMean, na.rm = TRUE)
+
+# 1. Build newmods for prediction at mean, -1 SD, +1 SD
+newmods14 <- matrix(
+  c(0, -age_sd, age_sd), 
+  ncol = 1
+)
+rownames(newmods14) <- c("Mean Age", "Mean - 1SD", "Mean + 1SD")
+colnames(newmods14) <- "I(AgeMean - mean(AgeMean))"
+
+# 2. Get predictions (back‐transformed) from mod_2A
+preds14_raw <- predict(mod_2A,
+                       newmods = newmods14,
+                       transf  = transf.ztor)
+
+# 3. Assemble into a data frame
+preds14 <- as.data.frame(preds14_raw)
+preds14$AgePoint <- rownames(newmods14)
+
+# 4. Select and reorder columns
+preds14 <- preds14[, c(
+  "AgePoint",
+  "pred", "ci.lb", "ci.ub",
+  "pi.lb", "pi.ub"
+)]
+
+# 5. View the result
+preds14
+
+
+```
+
+## Gender
+
+I rescaled the percent‐female moderator so that the slope reflects the change in r per 10–percentage‐point increase in the proportion of women. At the mean study composition (≈ 60% women), the pooled pain–sleep correlation was r = 0.33 (95% CI, 0.23–0.43; PI, –0.16 to 0.69). The slope for each additional 10 % of female participants was effectively zero (r change = 0.002; 95% CI, –0.05 to 0.05; PI, –0.46 to 0.46), indicating no significant moderation by gender mix. In other words, studies with more versus fewer women showed virtually identical pain–sleep correlations.
+
+```{r,echo=FALSE}
+
+Sleep_Psy_final$Gender_Female_Perc = as.numeric(Sleep_Psy_final$Gender_Female_Perc)
+# 1. Create a 10%-unit, mean-centered moderator
+Sleep_Psy_final$cfem10 <- 
+  (Sleep_Psy_final$Gender_Female_Perc / 10) -
+  mean(Sleep_Psy_final$Gender_Female_Perc / 10, na.rm=TRUE)
+
+# 2. Fit the model
+mod_gender10 <- rma.mv(
+  yi, V        = V,
+  random       = ~ Associations | Study_ID,
+  struct       = "CS",
+  mods         = ~ cfem10,
+  data         = Sleep_Psy_final
+)
+summary(mod_gender10)
+
+# 3. Back-transform
+preds_g10 <- predict(
+  mod_gender10,
+  newmods = rbind(
+    at_mean = c(1, 0),      # intercept at mean %female
+    per_10pp = c(0, 1)      # slope for +10 pp female
+  ),
+  transf  = transf.ztor
+)
+preds_g10
+```
+
+## Exclusion Mental
+
+The moderator analysis shows that the pooled pain–sleep correlation is of similar magnitude whether or not studies excluded participants with psychiatric disorders:
+
+No mental‐health exclusion: r = 0.31 (95% CI, 0.16–0.45; prediction interval, –0.20 to 0.69)
+
+Mental‐health exclusion: r = 0.38 (95% CI, 0.26–0.97; prediction interval, –0.15 to 0.71)
+
+Although the point estimate is slightly higher when studies excluded psychiatric comorbidity, the confidence intervals and prediction intervals overlap extensively. This indicates that excluding participants with mental‐health disorders does not meaningfully alter the strength of the observed pain–sleep association.
+
+```{r,echo=FALSE}
+Sleep_Psy_final$Exclusion_Mental <- 
+  as.numeric(Sleep_Psy_final$Exclusion_Mental)
+
+mod_mental <- rma.mv(
+  yi, V        = V,
+  random       = ~ Associations | Study_ID,
+  struct       = "CS",
+  mods         = ~ Exclusion_Mental,
+  data         = Sleep_Psy_final
+)
+summary(mod_mental)
+
+# 2. Back-transform to Pearson’s r for each group
+newmods_m <- rbind(
+  "No mental‐health exclusion"  = c(1, 0),  # intercept only: Exclusion_Mental = 0
+ "Mental‐health exclusion"     = c(1, 1)   # slope only:   Exclusion_Mental = 1
+)
+preds_mental <- predict(
+  mod_mental,
+  newmods = newmods_m,
+  transf  = transf.ztor
+)
+preds_mental 
+```
+
+## Exclusion Sleep
+
+The back‐transformed correlations are:
+
+No Sleep‐problem exclusion: r = 0.33 (95% CI, 0.23–0.43; PI, –0.16 to 0.70)
+
+Sleep‐problem exclusion: r = 0.32 (95% CI, –0.01–0.59; PI, –0.26 to 0.74)
+
+Because the point estimates (0.33 vs. 0.32) and their confidence/prediction intervals overlap almost entirely, there is no evidence that excluding participants with sleep disorders materially alters the strength of the pain–sleep correlation. 
+
+```{r,echo=FALSE}
+Sleep_Psy_final$Exclusion_Sleep <- 
+  as.numeric(Sleep_Psy_final$Exclusion_Sleep)
+
+mod_sleep <- rma.mv(
+  yi, V        = V,
+  random       = ~ Associations | Study_ID,
+  struct       = "CS",
+  mods         = ~ Exclusion_Sleep,
+  data         = Sleep_Psy_final
+)
+summary(mod_sleep)
+```
+
+
+```{r,echo=FALSE}
+# 2. Back-transform to Pearson’s r for each group
+newmods_s <- rbind(
+  "No Sleep‐problem exclusion"  = c(1, 0),  # intercept only: Exclusion Sleep = 0
+ "Sleep‐problem exclusion"     = c(1, 1)   # slope only:   Exclusion Sleep = 1
+)
+preds_sleep <- predict(
+  mod_sleep,
+  newmods = newmods_s,
+  transf  = transf.ztor
+)
+preds_sleep
+```
+
+
+## Significance level
+
+
+Intercept (Estimate = 0.1588, SE = 0.0790, z = 2.01, p = .0446, 95% CI [0.0038, 0.3137])
+This reflects the average effect size in studies coded as non-significant (Significant = 0). The estimate differs significantly from zero (p = .045), suggesting that even studies not reporting significance tend to show a small positive effect (≈ 0.16).
+
+Significant (Estimate = 0.2438, SE = 0.0751, z = 3.25, p = .0012, 95% CI [0.0966, 0.3909])
+Studies reporting a statistically significant association have, on average, an effect size 0.24 units higher than those that do not. The estimate is statistically significant (p = .001), with the confidence interval well above zero, suggesting a consistent inflation in effect size when results are labelled as significant.
+
+
+
+```{r,echo=FALSE}
+Sleep_Psy_final$Significant <- 
+  as.numeric(Sleep_Psy_final$Significant)
+
+mod_significant <- rma.mv(
+  yi, V        = V,
+  random       = ~ Associations | Study_ID,
+  struct       = "CS",
+  mods         = ~ Significant,
+  data         = Sleep_Psy_final
+)
+summary(mod_significant)
+```
+
+
+
+Studies reporting statistically significant pain–sleep correlations show, on average, a moderate r ≈ 0.38, whereas those reporting non-significant correlations cluster near r ≈ 0.16. The moderator slope is itself statistically significant, indicating that “significance” status predicts about a 0.22 difference in effect size, but the broad prediction intervals suggest caution in over-interpreting any single study’s result.
+
+```{r,echo=FALSE}
+# 2. Back-transform to Pearson’s r for each group
+newmods_sig <- rbind(
+  "Non-Significant"  = c(1, 0),  # intercept only: Non-significant = 0
+ "Significant"     = c(1, 1)   # slope only:  Significant = 1
+)
+preds_Significant <- predict(
+  mod_significant,
+  newmods = newmods_sig,
+  transf  = transf.ztor
+)
+preds_Significant
+```
+
+
+## Quality of Studies
+
+The overall effect remains statistically significant (estimate = 0.41, 95% CI [0.28, 0.54], p < .0001), indicating a robust association. The moderator “Quality_TotalL” is not significant (estimate = –0.10, p = .31), suggesting no meaningful difference in effect size between studies rated as high vs. low risk of bias.
+
+```{r}
+
+mod_risk <- rma.mv(
+  yi, V        = V,
+  random       = ~ Associations | Study_ID,
+  struct       = "CS",
+  mods         = ~ Quality_Total,
+  data         = Sleep_Psy_final
+)
+
+summary(mod_risk)
+
+```
+
+
+The predicted effect size for high risk studies was r = 0.39 (95% CI [0.27, 0.49]), while for low risk studies it was r = 0.30 (95% CI [0.15, 0.43]). The difference between groups is not statistically significant, and the wide prediction intervals suggest considerable between-study variability. Thus, study quality does not appear to substantially alter the observed associations.
+
+```{r}
+newmods_quality <- rbind(
+  "High risk" = c(1, 0),  # Intercept only
+  "Low risk"  = c(1, 1)   # Intercept + Quality_TotalL
+)
+
+preds_quality <- predict(
+  mod_risk,
+  newmods = newmods_quality,
+  transf  = transf.ztor
+)
+
+preds_quality
+
+
+```
+
+
+
+# Sensitivity Analysis
+
+All the previous senisitivety anlaysis for model fit suggest that mod_2 is the best so all the sensitivity analysis will be based on that model.
+
+## 1- Leave one out Analysis
+
+
+```{r, echo=FALSE}
+effect_estimates <- sapply(1:nrow(Sleep_Psy_final), function(i) {
+  idx <- setdiff(seq_len(nrow(Sleep_Psy_final)), i)
+  mod <- rma.mv(
+    yi = Sleep_Psy_final$yi[idx],
+    V = V[idx, idx],
+    random = ~ Associations | Study_ID,
+    struct = "CS",
+    data = Sleep_Psy_final[idx, ]
+  )
+  coef(mod)[1]
+})
+effect_table <- data.frame(Left_Out = 1:nrow(Sleep_Psy_final), Effect_Size = effect_estimates)
+
+```
+
+```{r, echo=FALSE}
+library(ggplot2)
+# Effect-size level plot
+p <-ggplot(effect_table, aes(x = Left_Out, y = Effect_Size)) +
+  geom_point() + geom_line() +
+  labs(title = "Leave-One-Effect-Size-Out", x = "Effect Size Left Out", y = "Estimated Effect Size")
+# Save plot
+ggsave("leave_effect_size_out_analysis.pdf", plot = p, width = 8, height = 6)
+```
+
+
+```{r, echo=FALSE}
+unique_studies <- unique(Sleep_Psy_final$Study_ID)
+cluster_estimates <- sapply(unique_studies, function(study) {
+  idx <- which(Sleep_Psy_final$Study_ID != study)
+  mod <- rma.mv(
+    yi = Sleep_Psy_final$yi[idx],
+    V = V[idx, idx],
+    random = ~ Associations | Study_ID,
+    struct = "CS",
+    data = Sleep_Psy_final[idx, ]
+  )
+  coef(mod)[1]
+})
+cluster_table <- data.frame(Study_Left_Out = unique_studies, Effect_Size = cluster_estimates)
+
+```
+
+```{r}
+S <-ggplot(cluster_table, aes(x = Study_Left_Out, y = Effect_Size, group=1)) +
+  geom_point() + geom_line() +
+  labs(title = "Leave-One-Study-Out", x = "Study_ID Left Out", y = "Estimated Effect Size")
+# Save plot
+ggsave("leave_study_out_analysis.pdf", plot = S, width = 30, height = 7)
+```
+
+```{r, echo=FALSE}
+cd_study <- cooks.distance(mod_1, cluster = Sleep_Psy_final$Study_ID)
+dfb_study <- dfbetas(mod_1, cluster = Sleep_Psy_final$Study_ID)
+
+# To view the influence for each study
+print(cd_study)
+print(dfb_study)
+
+```
+
+
+## 2- Publication Bias
+
+An Egger-type multilevel meta-regression was conducted to assess small-study effects by regressing effect sizes on their standard errors. The model used a clustered random-effects structure (associations nested within Study_ID) and a compound-symmetry covariance matrix (ρ = 0.8).
+
+The bias-adjusted mean effect (intercept) was statistically significant (Estimate = 0.387, SE = 0.113; t₇.₉₅ = 3.42, p = .009), indicating that the pooled effect remains different from zero after adjusting for standard error. The slope for sei was not significant (Estimate = –0.256, SE = 1.076; t₇.₄₅ = –0.24, p = .818), providing no evidence of funnel-plot asymmetry. These results suggest the pooled estimate is not meaningfully influenced by small-study or publication bias under the assumed ρ = 0.8.
+
+```{r,echo=FALSE}
+library(clubSandwich)
+
+# 1. Compute per‐effect SE from your precomputed V
+Sleep_Psy_final$sei <- sqrt(diag(V))
+
+# 2. Egger‐type for mod_1 (no extra moderators)
+egger_mod1 <- rma.mv(
+  yi     = yi,
+  V      = V,
+  mods   = ~ sei,
+  random = ~ Associations | Study_ID,
+  struct = "CS",
+  data   = Sleep_Psy_final
+)
+coef_test(egger_mod1, vcov = "CR2")
+
+```
+## Cooks Ditance
+
+```{r}
+library(metafor)
+library(ggplot2)
+
+# Full‐model estimates
+full_coef <- coef(egger_mod1)
+full_vcov <- vcov(egger_mod1)
+p         <- length(full_coef)
+n_eff     <- nrow(Sleep_Psy_final)
+studies   <- unique(Sleep_Psy_final$Study_ID)
+
+# 1. Effect‐level Cook's D
+cooks_eff <- numeric(n_eff)
+for(i in seq_len(n_eff)) {
+  idx    <- setdiff(seq_len(n_eff), i)
+  mod_i  <- rma.mv(
+    yi     = Sleep_Psy_final$yi[idx],
+    V      = V[idx, idx],
+    mods   = ~ sei,
+    random = ~ Associations | Study_ID,
+    struct = "CS",
+    data   = Sleep_Psy_final[idx, ]
+  )
+  dfb    <- (full_coef - coef(mod_i)) / sqrt(diag(full_vcov))
+  cooks_eff[i] <- sum(dfb^2) / p
+}
+df_eff <- data.frame(Effect = seq_len(n_eff), CooksD = cooks_eff)
+
+# Create effect‐level plot
+p_eff <- ggplot(df_eff, aes(x = Effect, y = CooksD)) +
+  geom_segment(aes(xend = Effect, yend = 0)) +
+  geom_point() +
+  geom_hline(yintercept = 4 / n_eff, linetype = "dashed", color = "red") +
+  labs(
+    title = "Effect‐Level Cook’s Distances",
+    x     = "Effect Index",
+    y     = "Cook’s D"
+  )
+
+# 2. Study‐level Cook's D
+cooks_study <- numeric(length(studies))
+for(j in seq_along(studies)) {
+  omit   <- studies[j]
+  idx    <- which(Sleep_Psy_final$Study_ID != omit)
+  mod_j  <- rma.mv(
+    yi     = Sleep_Psy_final$yi[idx],
+    V      = V[idx, idx],
+    mods   = ~ sei,
+    random = ~ Associations | Study_ID,
+    struct = "CS",
+    data   = Sleep_Psy_final[idx, ]
+  )
+  dfb    <- (full_coef - coef(mod_j)) / sqrt(diag(full_vcov))
+  cooks_study[j] <- sum(dfb^2) / p
+}
+df_study <- data.frame(Study = factor(studies), CooksD = cooks_study)
+
+# Create study‐level plot
+p_study <- ggplot(df_study, aes(x = Study, y = CooksD, group = 1)) +
+  geom_segment(aes(xend = Study, yend = 0)) +
+  geom_point() +
+  geom_hline(yintercept = 4 / length(studies), linetype = "dashed", color = "red") +
+  labs(
+    title = "Study‐Level Cook’s Distances",
+    x     = "Study ID",
+    y     = "Cook’s D"
+  ) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+# Print plots
+print(p_eff)
+print(p_study)
+
+# Export to PDF
+ggsave("effect_level_cooks_distance.pdf", plot = p_eff,   width = 8,  height = 6)
+ggsave("study_level_cooks_distance.pdf", plot = p_study, width = 10, height = 6)
+
+```
+
+
+### Pairwise MA
+
+```{r,echo=FALSE}
+PCS_SQ<- subset(Sleep_Psy_final,
+                        Exp_Construct2 == "Pain Catastrophizing" &
+                        Outcome_Construct2 == "Sleep Quality")
+
+```
+
+## Association between PCS and sleep quality 
+
+```{r,echo=FALSE}
+
+
+PCS_SQ_corr <- metacor(cor = as.numeric(Correlation),     
+                  n           = Sample_Size,      
+                  studlab     = PCS_SQ$study_label,  
+                  sm          = "ZCOR", 
+                  method.tau  = "REML", 
+                  data = PCS_SQ,
+                  common = FALSE,        
+                  random = TRUE)   
+
+print(PCS_SQ_corr)
+```
+
+```{r, echo=FALSE, message=FALSE, results='hide', fig.width=11, fig.height=5, fig.align='center'}
+library(tiff)
+library(grid)
+tiff("Association between PCS and SQ_plot.tiff", units = "in", width = 11, height = 8, res = 600)
+forest(PCS_SQ_corr, sortvar = TE, backtransf = TRUE, studlab = TRUE,test.overall.random = T, digits = 2, col.square = "darkcyan", col.diamond = "darkblue", col.diamond.lines = "cyan4",  print.tau2 = T, xlim       = c(-0.3, 0.7), print.Q =T)
+dev.off()
+grid.raster(readTIFF("Association between PCS and SQ_plot.tiff"))
+
+```
+
+
+
